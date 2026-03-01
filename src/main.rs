@@ -183,26 +183,13 @@ fn main() {
     run_regex(pattern_input, subject_input, output_pre, fancy_regex, body);
 }
 
-struct CaptureGroup<'a>(usize, Option<&'a str>, Option<&'a str>);
+struct FormattedCaptureGroup(String, Option<String>);
 
-struct FormattedGroup(String, Option<String>);
-
-impl<'a> CaptureGroup<'a> {
-    fn from_capture_iter(
-        ((index, content), name): ((usize, Option<&'a str>), Option<&'a str>),
-    ) -> Self {
-        Self(index, name, content)
-    }
-
-    fn into_formatted_group(self, prefer_names: bool) -> FormattedGroup {
-        let CaptureGroup(index, name, content) = self;
-        let maybe_name = if prefer_names {
-            name.map(|n| format!("\"{n}\":"))
-        } else {
-            None
-        };
-        FormattedGroup(
-            maybe_name.unwrap_or(format!("{index}:")),
+impl FormattedCaptureGroup {
+    fn from_capture_iter(((index, content), name): ((usize, Option<&str>), Option<&str>)) -> Self {
+        Self(
+            name.map(|n| format!("{index}, \"{n}\":"))
+                .unwrap_or(format!("{index}:")),
             content.map(String::from),
         )
     }
@@ -211,15 +198,13 @@ impl<'a> CaptureGroup<'a> {
 fn get_captures<'a>(
     regex: &'a Regex,
     subject: &'a str,
-    prefer_names: bool,
-) -> impl Iterator<Item = Vec<FormattedGroup>> + 'a {
+) -> impl Iterator<Item = Vec<FormattedCaptureGroup>> + 'a {
     regex.captures_iter(subject).map(move |captures| {
         (captures.iter())
             .map(|maybe_match| maybe_match.map(|m| m.as_str()))
             .enumerate()
             .zip(regex.capture_names())
-            .map(CaptureGroup::from_capture_iter)
-            .map(|group| group.into_formatted_group(prefer_names))
+            .map(FormattedCaptureGroup::from_capture_iter)
             .collect()
     })
 }
@@ -227,15 +212,13 @@ fn get_captures<'a>(
 fn get_fancy_captures<'a>(
     regex: &'a FancyRegex,
     subject: &'a str,
-    prefer_names: bool,
-) -> impl Iterator<Item = Vec<FormattedGroup>> + 'a {
+) -> impl Iterator<Item = Vec<FormattedCaptureGroup>> + 'a {
     regex.captures_iter(subject).flatten().map(move |captures| {
         (captures.iter())
             .map(|maybe_match| maybe_match.map(|m| m.as_str()))
             .enumerate()
             .zip(regex.capture_names())
-            .map(CaptureGroup::from_capture_iter)
-            .map(|group| group.into_formatted_group(prefer_names))
+            .map(FormattedCaptureGroup::from_capture_iter)
             .collect()
     })
 }
@@ -273,7 +256,7 @@ fn run_regex(
             }
             Ok(re) => re,
         };
-        format_captures(get_captures(&regex, &subject, false))
+        format_captures(get_captures(&regex, &subject))
     } else {
         let regex = match FancyRegex::new(&pattern) {
             // If the pattern doesn't compile into a regex
@@ -284,19 +267,19 @@ fn run_regex(
             }
             Ok(re) => re,
         };
-        format_captures(get_fancy_captures(&regex, &subject, false))
+        format_captures(get_fancy_captures(&regex, &subject))
     };
     output_pre.set_text_content(Some(&formatted));
 }
 
-fn format_captures(captures: impl Iterator<Item = Vec<FormattedGroup>>) -> String {
+fn format_captures(captures: impl Iterator<Item = Vec<FormattedCaptureGroup>>) -> String {
     let mut buffer = String::new();
 
     for capture in captures {
         writeln!(&mut buffer, "Some(Captures({{").unwrap();
         let max_index_len = capture.iter().map(|group| group.0.len()).max().unwrap_or(0);
 
-        for FormattedGroup(index, content) in capture {
+        for FormattedCaptureGroup(index, content) in capture {
             writeln!(&mut buffer, "    {index:<0$} {content:?},", max_index_len).unwrap();
         }
 
@@ -329,8 +312,7 @@ mod tests {
     fn test_format_captures_no_matches() {
         let regex = Regex::new("foo").unwrap();
         let subject = "bar";
-        let captures = get_captures(&regex, subject, false);
-        assert_eq!("None", format_captures(captures));
+        assert_eq!("None", format_captures(get_captures(&regex, subject)));
     }
 
     #[test]
@@ -341,8 +323,7 @@ mod tests {
     0: Some("foo"),
 })),
 "#;
-        let captures = get_captures(&regex, subject, false);
-        assert_eq!(expected, format_captures(captures));
+        assert_eq!(expected, format_captures(get_captures(&regex, subject)));
     }
 
     #[test]
@@ -355,8 +336,7 @@ mod tests {
     2: Some("do"),
 })),
 "#;
-        let captures = get_captures(&regex, subject, false);
-        assert_eq!(expected, format_captures(captures));
+        assert_eq!(expected, format_captures(get_captures(&regex, subject)));
     }
 
     #[test]
@@ -377,8 +357,7 @@ mod tests {
     10: Some("0"),
 })),
 "#;
-        let captures = get_captures(&regex, subject, false);
-        assert_eq!(expected, format_captures(captures));
+        assert_eq!(expected, format_captures(get_captures(&regex, subject)));
     }
 
     #[test]
@@ -398,7 +377,19 @@ Some(Captures({
     1: Some("p"),
 })),
 "#;
-        let captures = get_captures(&regex, subject, false);
-        assert_eq!(expected, format_captures(captures));
+        assert_eq!(expected, format_captures(get_captures(&regex, subject)));
+    }
+
+    #[test]
+    fn test_format_named_captures() {
+        let regex = Regex::new("(?<fizz>foo)(?<buzz>bar)").unwrap();
+        let subject = "foobar";
+        let expected = r#"Some(Captures({
+    0:         Some("foobar"),
+    1, "fizz": Some("foo"),
+    2, "buzz": Some("bar"),
+})),
+"#;
+        assert_eq!(expected, format_captures(get_captures(&regex, subject)));
     }
 }
