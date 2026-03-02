@@ -2,7 +2,6 @@
 // Let's aggressively deny every lint that isn't already deny.
 //
 #![deny(absolute_paths_not_starting_with_crate)]
-#![deny(box_pointers)]
 #![deny(elided_lifetimes_in_paths)]
 #![deny(explicit_outlives_requirements)]
 #![deny(keyword_idents)]
@@ -14,7 +13,6 @@
 #![deny(missing_debug_implementations)]
 #![deny(non_ascii_idents)]
 #![deny(noop_method_call)]
-#![deny(pointer_structural_match)]
 #![deny(rust_2021_incompatible_closure_captures)]
 #![deny(rust_2021_incompatible_or_patterns)]
 #![deny(rust_2021_prefixes_incompatible_syntax)]
@@ -46,7 +44,6 @@
 #![deny(confusable_idents)]
 #![deny(const_evaluatable_unchecked)]
 #![deny(const_item_mutation)]
-#![deny(dead_code)]
 #![deny(deprecated)]
 #![deny(deprecated_where_clause_location)]
 #![deny(deref_into_dyn_supertrait)]
@@ -59,11 +56,9 @@
 #![deny(for_loops_over_fallibles)]
 #![deny(forbidden_lint_groups)]
 #![deny(function_item_references)]
-#![deny(illegal_floating_point_literal_pattern)]
 #![deny(improper_ctypes)]
 #![deny(improper_ctypes_definitions)]
 #![deny(incomplete_features)]
-#![deny(indirect_structural_match)]
 #![deny(inline_no_sanitize)]
 #![deny(invalid_doc_attributes)]
 #![deny(invalid_value)]
@@ -79,11 +74,12 @@
 #![deny(non_shorthand_field_patterns)]
 #![deny(non_snake_case)]
 #![deny(non_upper_case_globals)]
-#![deny(nontrivial_structural_match)]
 #![deny(opaque_hidden_inferred_bound)]
 #![deny(overlapping_range_endpoints)]
 #![deny(path_statements)]
-#![deny(private_in_public)]
+#![deny(private_interfaces)]
+#![deny(private_bounds)]
+#![deny(unnameable_types)]
 #![deny(redundant_semicolons)]
 #![deny(renamed_and_removed_lints)]
 #![deny(repr_transparent_external_private_fields)]
@@ -184,6 +180,46 @@ fn main() {
     run_regex(pattern_input, subject_input, output_pre, fancy_regex, body);
 }
 
+struct FormattedCaptureGroup(String, Option<String>);
+
+impl FormattedCaptureGroup {
+    fn from_capture_iter(((index, content), name): ((usize, Option<&str>), Option<&str>)) -> Self {
+        Self(
+            name.map(|n| format!("{index}, \"{n}\":"))
+                .unwrap_or(format!("{index}:")),
+            content.map(String::from),
+        )
+    }
+}
+
+fn get_captures<'a>(
+    regex: &'a Regex,
+    subject: &'a str,
+) -> impl Iterator<Item = Vec<FormattedCaptureGroup>> + 'a {
+    regex.captures_iter(subject).map(move |captures| {
+        (captures.iter())
+            .map(|maybe_match| maybe_match.map(|m| m.as_str()))
+            .enumerate()
+            .zip(regex.capture_names())
+            .map(FormattedCaptureGroup::from_capture_iter)
+            .collect()
+    })
+}
+
+fn get_fancy_captures<'a>(
+    regex: &'a FancyRegex,
+    subject: &'a str,
+) -> impl Iterator<Item = Vec<FormattedCaptureGroup>> + 'a {
+    regex.captures_iter(subject).flatten().map(move |captures| {
+        (captures.iter())
+            .map(|maybe_match| maybe_match.map(|m| m.as_str()))
+            .enumerate()
+            .zip(regex.capture_names())
+            .map(FormattedCaptureGroup::from_capture_iter)
+            .collect()
+    })
+}
+
 fn run_regex(
     pattern_input: HtmlTextAreaElement,
     subject_input: HtmlTextAreaElement,
@@ -207,7 +243,6 @@ fn run_regex(
         output_pre.set_text_content(Some(""));
         return;
     }
-
     let formatted = if !use_fancy_regex {
         let regex = match Regex::new(&pattern) {
             // If the pattern doesn't compile into a regex
@@ -218,8 +253,7 @@ fn run_regex(
             }
             Ok(re) => re,
         };
-
-        format_captures(regex, &subject)
+        format_captures(get_captures(&regex, &subject))
     } else {
         let regex = match FancyRegex::new(&pattern) {
             // If the pattern doesn't compile into a regex
@@ -230,48 +264,20 @@ fn run_regex(
             }
             Ok(re) => re,
         };
-
-        format_captures_fancy(regex, &subject)
+        format_captures(get_fancy_captures(&regex, &subject))
     };
     output_pre.set_text_content(Some(&formatted));
 }
 
-fn format_captures(regex: Regex, subject: &str) -> String {
+fn format_captures(captures: impl Iterator<Item = Vec<FormattedCaptureGroup>>) -> String {
     let mut buffer = String::new();
 
-    for captures in regex.captures_iter(subject) {
+    for capture in captures {
         writeln!(&mut buffer, "Some(Captures({{").unwrap();
+        let max_index_len = capture.iter().map(|group| group.0.len()).max().unwrap_or(0);
 
-        for (i, cap) in captures.iter().enumerate() {
-            match cap {
-                Some(cap) => {
-                    writeln!(&mut buffer, "    {}: Some({:?}),", i, cap.as_str()).unwrap();
-                }
-                None => {
-                    writeln!(&mut buffer, "    {}: None,", i).unwrap();
-                }
-            }
-        }
-
-        writeln!(&mut buffer, "}})),").unwrap();
-    }
-
-    if buffer.is_empty() {
-        buffer.push_str("None")
-    }
-    buffer
-}
-
-fn format_captures_fancy(regex: FancyRegex, subject: &str) -> String {
-    let mut buffer = String::new();
-
-    for captures in regex.captures_iter(subject) {
-        writeln!(&mut buffer, "Some(Captures({{").unwrap();
-
-        for cap in captures.iter() {
-            for (i, c) in cap.iter().flatten().enumerate() {
-                writeln!(&mut buffer, "    {}: Some({:?}),", i, c.as_str()).unwrap();
-            }
+        for FormattedCaptureGroup(index, content) in capture {
+            writeln!(&mut buffer, "    {index:<0$} {content:?},", max_index_len).unwrap();
         }
 
         writeln!(&mut buffer, "}})),").unwrap();
@@ -303,7 +309,7 @@ mod tests {
     fn test_format_captures_no_matches() {
         let regex = Regex::new("foo").unwrap();
         let subject = "bar";
-        assert_eq!("None", format_captures(regex, subject));
+        assert_eq!("None", format_captures(get_captures(&regex, subject)));
     }
 
     #[test]
@@ -314,7 +320,7 @@ mod tests {
     0: Some("foo"),
 })),
 "#;
-        assert_eq!(expected, format_captures(regex, subject));
+        assert_eq!(expected, format_captures(get_captures(&regex, subject)));
     }
 
     #[test]
@@ -327,7 +333,7 @@ mod tests {
     2: Some("do"),
 })),
 "#;
-        assert_eq!(expected, format_captures(regex, subject));
+        assert_eq!(expected, format_captures(get_captures(&regex, subject)));
     }
 
     #[test]
@@ -335,20 +341,20 @@ mod tests {
         let regex = Regex::new("(.)(.)(.)(.)(.)(.)(.)(.)(.)(.)").unwrap();
         let subject = "1234567890";
         let expected = r#"Some(Captures({
-    0: Some("1234567890"),
-    1: Some("1"),
-    2: Some("2"),
-    3: Some("3"),
-    4: Some("4"),
-    5: Some("5"),
-    6: Some("6"),
-    7: Some("7"),
-    8: Some("8"),
-    9: Some("9"),
+    0:  Some("1234567890"),
+    1:  Some("1"),
+    2:  Some("2"),
+    3:  Some("3"),
+    4:  Some("4"),
+    5:  Some("5"),
+    6:  Some("6"),
+    7:  Some("7"),
+    8:  Some("8"),
+    9:  Some("9"),
     10: Some("0"),
 })),
 "#;
-        assert_eq!(expected, format_captures(regex, subject));
+        assert_eq!(expected, format_captures(get_captures(&regex, subject)));
     }
 
     #[test]
@@ -368,6 +374,19 @@ Some(Captures({
     1: Some("p"),
 })),
 "#;
-        assert_eq!(expected, format_captures(regex, subject));
+        assert_eq!(expected, format_captures(get_captures(&regex, subject)));
+    }
+
+    #[test]
+    fn test_format_named_captures() {
+        let regex = Regex::new("(?<fizz>foo)(?<buzz>bar)").unwrap();
+        let subject = "foobar";
+        let expected = r#"Some(Captures({
+    0:         Some("foobar"),
+    1, "fizz": Some("foo"),
+    2, "buzz": Some("bar"),
+})),
+"#;
+        assert_eq!(expected, format_captures(get_captures(&regex, subject)));
     }
 }
